@@ -32,6 +32,8 @@ window.DDRScore = async () => {
   const IMAGE_WAIT_MS = 120000; // 読み込み中のジャケットを待つ上限(ミリ秒)
   const RETRY_CONCURRENCY = 3; // 読み込みに失敗した画像の再取得の同時数
   const RETRY_WAITS = [1000, 3000, 8000]; // 再取得の間隔(最大3回やり直す)
+  const SWEEP_MS = 25000; // 描画後に、壊れた画像を見張って直す時間(ミリ秒)
+  const SWEEP_QUIET = 4; // 壊れた画像が連続でこの回数見つからなければ、見張りを終える
   const SCORE_TIMEOUT_MS = 30000; // スコア取得のタイムアウト
 
   // スコアの数字の色 (ランクとは別の4段階)
@@ -324,6 +326,7 @@ window.DDRScore = async () => {
     let scoreFrac = 0;
     let imgDone = 0;
     let fixed = 0;
+    let sweeping = 0; // 最終確認で修復中の枚数
 
     let drawn = null; // スコア描画後に入る要約文
 
@@ -333,6 +336,7 @@ window.DDRScore = async () => {
       if (drawn) {
         show(
           drawn + '\n② ジャケット読み込み: ' + imgDone + '/' + images.length +
+            (sweeping ? '\n壊れているジャケットを修復中: ' + sweeping + '枚' : '') +
             '\n※「画像で保存」は読み込み完了後に押してください',
           '#4da3ff',
           imgFrac
@@ -494,6 +498,51 @@ window.DDRScore = async () => {
 
     // 画像の確認はスコア取得と並行して走らせる
     const imagesPromise = Promise.all(images.map(checkImage));
+
+    // --- 描画後の最終確認 ---
+    // 最初の確認のあとで、読み込み済みだった画像が「失敗」に変わることがある。
+    // しばらくの間、壊れている画像がないか見張り、見つけたら取得し直して data URL にする。
+    const listBroken = () =>
+      [...document.querySelectorAll('.div-jacket img.img-jacket')].filter(
+        (i) => i.complete && i.naturalWidth === 0
+      );
+
+    const repairImage = async (img) => {
+      const original = img.dataset.ddrOriginalSrc || img.getAttribute('src');
+      if (!original) return;
+      img.dataset.ddrOriginalSrc = original;
+      try {
+        const dataUrl = await withRetrySlot(() => fetchAsDataUrl(new URL(original, location.href).href));
+        img.src = dataUrl;
+        await img.decode();
+        fixed++;
+      } catch (e) {
+        console.warn('ジャケット修復失敗:', original, e);
+      }
+    };
+
+    // 戻り値: 見張りが終わった時点で、まだ壊れている枚数
+    const sweepImages = async () => {
+      const deadline = Date.now() + SWEEP_MS;
+      let quiet = 0;
+      while (Date.now() < deadline && !stopped) {
+        const broken = listBroken();
+        if (broken.length) {
+          quiet = 0;
+          sweeping = broken.length;
+          render();
+          await Promise.all(broken.map(repairImage));
+          await sleep(2000);
+        } else {
+          sweeping = 0;
+          render();
+          if (++quiet >= SWEEP_QUIET) break;
+          await sleep(1000);
+        }
+      }
+      sweeping = 0;
+      return listBroken().length;
+    };
     imagesPromise.catch(() => {});
 
     const rows = await getRows();
@@ -732,13 +781,20 @@ window.DDRScore = async () => {
     render();
     await imagesPromise;
     if (stopped) return;
+    await sweepImages();
+    if (stopped) return;
+
+    // 実際の画面の状態で数える(読み込みが失敗した画像と、読み込みが終わっていない画像)
+    const notReady = [...document.querySelectorAll('.div-jacket img.img-jacket')].filter(
+      (i) => !i.complete || i.naturalWidth === 0
+    ).length;
 
     const summary =
       'スコア表示: ' + scored + '/' + count + '譜面\n未プレー: ' + (count - scored) + '譜面' +
       (fixed ? '\n画像修復: ' + fixed + '件' : '');
-    if (failed) {
+    if (notReady) {
       show(
-        '完了しました(ジャケット ' + failed + ' 枚が読み込めていません)\n' + summary +
+        '完了しました(ジャケット ' + notReady + ' 枚が表示できていません)\n' + summary +
           '\nページを再読み込みして、もう一度実行してください。',
         '#ff9800'
       );
