@@ -4,13 +4,16 @@
  * 使い方: 難易度表ページ (https://3icecream.com/difficulty_list/18 など) で
  *        ブックマークレットから window.DDRScore() を呼び出す。
  */
-window.DDRScore = async () => {
+window.DDRScore = async (options = {}) => {
   // ------------------------------------------------------------
   // 設定
   // ------------------------------------------------------------
   const STATUS_ID = 'my-ddr-status'; // 進捗バナーの id
   const TOGGLE_ID = 'my-ddr-toggle'; // ランク表示トグルの id
-  const STORAGE_KEY = 'ddrRankHidden'; // トグル状態の保存キー
+  const STORAGE_KEY = 'ddrRankHidden'; // ランク表示トグルの保存キー
+  const STATS_ID = 'my-ddr-stats'; // 統計パネルの id
+  const STATS_TOGGLE_ID = 'my-ddr-stats-toggle'; // 統計トグルの id
+  const STATS_STORAGE_KEY = 'ddrStatsHidden'; // 統計トグルの保存キー
   // 以下の寸法は「ジャケット幅が DESIGN_WIDTH (PC の表示) のとき」の値(px)。
   // 実際の表示では、ジャケット幅に比例して拡大・縮小する(スマホでも PC と同じ見た目の比率になる)。
   const DESIGN_WIDTH = 88;
@@ -18,9 +21,23 @@ window.DDRScore = async () => {
   const SCORE_FONT_SIZE = 19; // スコア文字サイズ
   const MIN_FONT_SIZE = 11; // 自動縮小の下限
   const RANK_FONT_SIZE = 21; // ランク文字サイズ
+
+  // 統計パネル
+  // 公開前の機能なので、既定では出さない。試すときだけ window.DDRScore({ stats: true }) で呼ぶ。
+  // 公開するときは、この値を true にする。
+  const STATS_DEFAULT = false;
+  const enableStats = options.stats !== undefined ? Boolean(options.stats) : STATS_DEFAULT;
+  const TARGET_SCORE = 990000; // 「あと少し」の目標スコア (AAA)
+  const TARGET_LABEL = 'AAA';
+  const NEAR_COUNT = 5; // 「あと少し」の譜面を何件出すか
+
+  // スマホでは、ジャケットがサイト側で拡大して表示される。バナーやパネルも同じ割合で拡大する(上限)
+  const UI_SCALE_MAX = 2.2;
   const IMAGE_WAIT_MS = 120000; // 読み込み中のジャケットを待つ上限(ミリ秒)
   const RETRY_CONCURRENCY = 3; // 読み込みに失敗した画像の再取得の同時数
   const RETRY_WAITS = [1000, 3000, 8000]; // 再取得の間隔(最大3回やり直す)
+  const SWEEP_MS = 25000; // 描画後に、壊れた画像を見張って直す時間(ミリ秒)
+  const SWEEP_QUIET = 4; // 壊れた画像が連続でこの回数見つからなければ、見張りを終える
   const SCORE_TIMEOUT_MS = 30000; // スコア取得のタイムアウト
 
   // スコアの数字の色 (ランクとは別の4段階)
@@ -71,6 +88,8 @@ window.DDRScore = async () => {
   // ------------------------------------------------------------
   document.getElementById(STATUS_ID)?.remove();
   document.getElementById(TOGGLE_ID)?.remove();
+  document.getElementById(STATS_ID)?.remove();
+  document.getElementById(STATS_TOGGLE_ID)?.remove();
 
   let showRank = true;
   try {
@@ -78,6 +97,28 @@ window.DDRScore = async () => {
   } catch (e) {
     /* localStorage が使えない環境では常に ON */
   }
+
+  let showStats = true;
+  try {
+    showStats = localStorage.getItem(STATS_STORAGE_KEY) !== '1';
+  } catch (e) {
+    /* localStorage が使えない環境では常に ON */
+  }
+
+  // ------------------------------------------------------------
+  // 画面の拡大率 (バナー・パネル・ボタンの大きさ)
+  // ------------------------------------------------------------
+  // スマホではページ全体が縮小して表示され、固定サイズ(px)のバナーなどが小さく見える。
+  // サイト側で拡大されているジャケットの幅から割合を求め、同じだけ拡大する。PC では 1。
+  const uiScale = (() => {
+    const sample = document.querySelector('.div-jacket img.img-jacket');
+    const width = sample ? sample.getBoundingClientRect().width : 0;
+    if (!width) return 1;
+    return Math.min(UI_SCALE_MAX, Math.max(1, Math.round((width / DESIGN_WIDTH) * 100) / 100));
+  })();
+  // zoom を掛けた要素の中では長さが拡大されるので、画面幅・高さに収まる上限を拡大率で割っておく
+  const uiMaxWidth = Math.floor((window.innerWidth - 24) / uiScale);
+  const uiMaxHeight = Math.floor((window.innerHeight * 0.7) / uiScale);
 
   // ------------------------------------------------------------
   // 進捗バナー
@@ -93,7 +134,7 @@ window.DDRScore = async () => {
     'div',
     [
       'position:fixed', 'top:12px', 'right:12px', 'z-index:2147483647',
-      'width:300px', 'max-width:calc(100vw - 24px)', 'box-sizing:border-box',
+      'width:' + Math.min(300, uiMaxWidth) + 'px', 'zoom:' + uiScale, 'box-sizing:border-box',
       'padding:12px 28px 12px 14px', 'border-radius:8px',
       'background:#1f2029', 'color:#fff', 'font:13px/1.6 sans-serif',
       'box-shadow:0 4px 16px rgba(0,0,0,.5)', 'border-left:4px solid #4da3ff',
@@ -129,6 +170,145 @@ window.DDRScore = async () => {
   };
 
   // ------------------------------------------------------------
+  // 統計パネル
+  // ------------------------------------------------------------
+  // 昇順にソート済みの配列から p (0〜1) 番目の値を求める(線形補間)
+  const percentile = (sorted, p) => {
+    const i = (sorted.length - 1) * p;
+    const lo = Math.floor(i);
+    const hi = Math.ceil(i);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+  };
+  const fmt = (n) => Math.round(n).toLocaleString('en-US');
+
+  // charts: [{ n: スコア, title: 曲名, level: 難易度(取得できなければ空) }]
+  // total: 難易度表の全譜面数
+  const buildStatsPanel = (charts, total) => {
+    const scores = charts.map((c) => c.n).sort((a, b) => a - b);
+    const played = scores.length;
+    const mean = scores.reduce((a, b) => a + b, 0) / played;
+    const median = percentile(scores, 0.5);
+    const q1 = percentile(scores, 0.25);
+    const q3 = percentile(scores, 0.75);
+    const targetCount = scores.filter((n) => n >= TARGET_SCORE).length;
+
+    // ランク分布 (AAA / AA系 / A系 / B系 / C系 / D系)
+    const dist = {};
+    scores.forEach((n) => {
+      const key = rankOf(n)[1];
+      dist[key] = (dist[key] || 0) + 1;
+    });
+    const families = ['AAA', 'AA', 'A', 'B', 'C', 'D'].filter((k) => dist[k]);
+
+    // 目標まであと少しの譜面
+    const near = charts
+      .filter((c) => c.n < TARGET_SCORE)
+      .sort((a, b) => b.n - a.n)
+      .slice(0, NEAR_COUNT);
+    const hasLevel = near.some((c) => c.level);
+
+    const panel = el(
+      'div',
+      [
+        'position:fixed', 'left:12px', 'bottom:12px', 'z-index:2147483645',
+        'width:' + Math.min(440, uiMaxWidth) + 'px', 'max-height:' + uiMaxHeight + 'px', 'overflow:auto',
+        'zoom:' + uiScale,
+        'box-sizing:border-box', 'padding:12px 14px', 'border-radius:8px',
+        'background:#1f2029', 'color:#e9e9ee', 'font:13px/1.5 sans-serif',
+        'box-shadow:0 4px 16px rgba(0,0,0,.5)',
+      ].join(';')
+    );
+    panel.id = STATS_ID;
+
+    panel.appendChild(el('div', 'font-weight:700;font-size:14px;margin-bottom:10px', 'スコア統計'));
+
+    // 数値カード
+    const cards = el(
+      'div',
+      'display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px'
+    );
+    const card = (label, value, sub) => {
+      const c = el('div', 'background:#2a2c38;border-radius:8px;padding:8px 10px');
+      c.appendChild(el('div', 'font-size:12px;color:#9a9aa8', label));
+      c.appendChild(el('div', 'font-size:18px;font-weight:700;line-height:1.3', value));
+      if (sub) c.appendChild(el('div', 'font-size:12px;color:#9a9aa8;overflow-wrap:anywhere', sub));
+      cards.appendChild(c);
+    };
+    card('プレー済み', played + ' / ' + total, total ? Math.round((played / total) * 100) + '%' : '');
+    card('平均スコア', fmt(mean), 'プレー済みのみ');
+    card('中央値', fmt(median), '中央50%: ' + fmt(q1) + ' 〜 ' + fmt(q3));
+    card(TARGET_LABEL + ' 達成', String(targetCount), 'プレー済みの ' + Math.round((targetCount / played) * 100) + '%');
+    card('最高スコア', fmt(scores[played - 1]), '最低 ' + fmt(scores[0]));
+    panel.appendChild(cards);
+
+    // ランク分布バー
+    panel.appendChild(el('div', 'font-size:12px;color:#9a9aa8;margin-bottom:4px', 'ランク分布'));
+    const bar = el('div', 'display:flex;height:22px;border-radius:4px;overflow:hidden;margin-bottom:6px');
+    families.forEach((k) => {
+      const pct = (dist[k] / played) * 100;
+      bar.appendChild(
+        el(
+          'div',
+          'display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#1a1a1a;' +
+            'min-width:2px;width:' + pct + '%;background:' + RANK_COLOR[k],
+          pct >= 14 ? k + ' ' + dist[k] : ''
+        )
+      );
+    });
+    panel.appendChild(bar);
+
+    const legend = el('div', 'display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12px;color:#c9c9d3;margin-bottom:12px');
+    families.forEach((k) => {
+      const item = el('span', '');
+      item.appendChild(el('span', 'display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;background:' + RANK_COLOR[k]));
+      item.appendChild(document.createTextNode((k === 'AAA' ? 'AAA' : k + '系') + ' ' + dist[k]));
+      legend.appendChild(item);
+    });
+    panel.appendChild(legend);
+
+    // 目標まであと少しの譜面
+    panel.appendChild(
+      el('div', 'font-size:12px;color:#9a9aa8;margin-bottom:4px', TARGET_LABEL + ' まであと少し（上位' + NEAR_COUNT + '譜面）')
+    );
+    if (!near.length) {
+      panel.appendChild(el('div', 'color:#c9c9d3', '全てのプレー済み譜面が ' + TARGET_LABEL + ' 以上です'));
+    } else {
+      const table = el('table', 'width:100%;border-collapse:collapse;font-size:13px');
+      const addRow = (cells, header) => {
+        const tr = document.createElement('tr');
+        cells.forEach((c, i) => {
+          const td = el(
+            header ? 'th' : 'td',
+            'padding:4px 6px;border-bottom:1px solid #3a3c4a;font-weight:' + (header ? 400 : 400) +
+              ';color:' + (header ? '#9a9aa8' : c.color || '#e9e9ee') +
+              ';text-align:' + (c.right ? 'right' : 'left') +
+              (c.title ? ';max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' : ''),
+            c.text
+          );
+          if (c.title) td.title = c.text;
+          tr.appendChild(td);
+        });
+        table.appendChild(tr);
+      };
+      const head = [{ text: '曲名' }];
+      if (hasLevel) head.push({ text: '難易度', right: true });
+      head.push({ text: 'スコア', right: true }, { text: TARGET_LABEL + ' まで', right: true });
+      addRow(head, true);
+      near.forEach((c) => {
+        const cells = [{ text: c.title || '(曲名不明)', title: true }];
+        if (hasLevel) cells.push({ text: c.level, right: true });
+        cells.push(
+          { text: fmt(c.n), right: true },
+          { text: 'あと ' + fmt(TARGET_SCORE - c.n), right: true, color: '#FFA273' }
+        );
+        addRow(cells, false);
+      });
+      panel.appendChild(table);
+    }
+    return panel;
+  };
+
+  // ------------------------------------------------------------
   // メイン処理
   // ------------------------------------------------------------
   let frame;
@@ -150,6 +330,7 @@ window.DDRScore = async () => {
     let scoreFrac = 0;
     let imgDone = 0;
     let fixed = 0;
+    let sweeping = 0; // 最終確認で修復中の枚数
 
     let drawn = null; // スコア描画後に入る要約文
 
@@ -159,6 +340,7 @@ window.DDRScore = async () => {
       if (drawn) {
         show(
           drawn + '\n② ジャケット読み込み: ' + imgDone + '/' + images.length +
+            (sweeping ? '\n壊れているジャケットを修復中: ' + sweeping + '枚' : '') +
             '\n※「画像で保存」は読み込み完了後に押してください',
           '#4da3ff',
           imgFrac
@@ -173,12 +355,41 @@ window.DDRScore = async () => {
     };
     render();
 
-    // --- スコアページを裏で開く ---
-    frame = document.createElement('iframe');
-    frame.style.cssText =
-      'position:fixed;left:-10000px;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
-    frame.src = '/ddr/home/' + level;
-    document.body.appendChild(frame);
+    // --- スコアの取得 ---
+    // 難易度表のページは、ログイン中の自分のスコアを indexedAllScores に持っている(SP/DP の全譜面)。
+    // これが使えれば、裏でスコアページを開く必要はない。
+    // 使えない場合(サイト側の変更など)だけ、従来のとおり、裏でスコアページを開いて読み取る。
+    // 戻り値: Map("曲ID-難易度番号" → スコア)。indexedAllScores が見つからなければ null。
+    const readPageScores = () => {
+      let index = null;
+      try {
+        index = typeof indexedAllScores !== 'undefined' ? indexedAllScores : window.indexedAllScores;
+      } catch (e) {
+        return null;
+      }
+      if (!index || typeof index !== 'object') return null;
+
+      const map = new Map();
+      Object.keys(index).forEach((key) => {
+        const e = index[key];
+        if (!e) return;
+        const n = Number(e.score);
+        if (!Number.isFinite(n) || n <= 0) return;
+        const id = e.song_id != null && e.difficulty != null ? e.song_id + '-' + e.difficulty : key.replace('/', '-');
+        map.set(id, n);
+      });
+      return map;
+    };
+    const pageScores = readPageScores();
+
+    // --- (予備) スコアページを裏で開く ---
+    if (!pageScores) {
+      frame = document.createElement('iframe');
+      frame.style.cssText =
+        'position:fixed;left:-10000px;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+      frame.src = '/ddr/home/' + level;
+      document.body.appendChild(frame);
+    }
 
     // スコア行(tr.tr-score)が出現するまで待つ
     const getRows = () =>
@@ -320,65 +531,127 @@ window.DDRScore = async () => {
 
     // 画像の確認はスコア取得と並行して走らせる
     const imagesPromise = Promise.all(images.map(checkImage));
-    imagesPromise.catch(() => {});
 
-    const rows = await getRows();
+    // --- 描画後の最終確認 ---
+    // 最初の確認のあとで、読み込み済みだった画像が「失敗」に変わることがある。
+    // しばらくの間、壊れている画像がないか見張り、見つけたら取得し直して data URL にする。
+    const listBroken = () =>
+      [...document.querySelectorAll('.div-jacket img.img-jacket')].filter(
+        (i) => i.complete && i.naturalWidth === 0
+      );
 
-    // --- スコアを Map 化: キー "曲ID-難易度番号" ---
-    const scores = new Map();
-    rows.forEach((row) => {
-      const m = row.id.match(/^(.*)-d(\d+)$/);
-      if (!m) return;
-      const scoreEl = row.querySelector('.td-score .sp-score');
-      if (!scoreEl) return;
-      const n = Number(scoreEl.textContent.replace(/[^\d]/g, ''));
-      if (Number.isFinite(n) && n > 0) scores.set(m[1] + '-' + m[2], n);
-    });
-
-    // --- SP/DP の不一致チェック (スコア取得直後に行う) ---
-    const rowNums = new Set();
-    const jacketNums = new Set();
-    rows.forEach((r) => {
-      const x = r.id.match(/-d(\d+)$/);
-      if (x) rowNums.add(x[1]);
-    });
-    document.querySelectorAll('.div-jacket[id^="div-jacket-"]').forEach((j) => {
-      const x = j.id.match(/-(\d+)$/);
-      if (x) jacketNums.add(x[1]);
-    });
-
-    // 番号が全て5以上なら DP、全て4以下なら SP (推測。判定不能なら null)
-    const modeOf = (set) => {
-      const a = [...set].map(Number);
-      if (!a.length) return null;
-      if (a.every((v) => v >= 5)) return 'DP';
-      if (a.every((v) => v <= 4)) return 'SP';
-      return null;
+    const repairImage = async (img) => {
+      const original = img.dataset.ddrOriginalSrc || img.getAttribute('src');
+      if (!original) return;
+      img.dataset.ddrOriginalSrc = original;
+      try {
+        const dataUrl = await withRetrySlot(() => fetchAsDataUrl(new URL(original, location.href).href));
+        img.src = dataUrl;
+        await img.decode();
+        fixed++;
+      } catch (e) {
+        console.warn('ジャケット修復失敗:', original, e);
+      }
     };
 
-    const hasCommon = [...jacketNums].some((v) => rowNums.has(v));
-    if (jacketNums.size && !hasCommon) {
-      stopped = true;
-      const tableMode = modeOf(jacketNums);
-      const scoreMode = modeOf(rowNums);
-      show(
-        '表示モード（SP/DP）が一致していません。\n' +
-          (tableMode && scoreMode ? '難易度表: ' + tableMode + ' / スコアページ: ' + scoreMode + '\n' : '') +
-          'スコアページ（3icecream.com/ddr/home/' + level + '）を難易度表と同じモードに切り替えてから、もう一度実行してください。',
-        '#ff9800'
-      );
-      return;
-    }
+    // 戻り値: 見張りが終わった時点で、まだ壊れている枚数
+    const sweepImages = async () => {
+      const deadline = Date.now() + SWEEP_MS;
+      let quiet = 0;
+      while (Date.now() < deadline && !stopped) {
+        const broken = listBroken();
+        if (broken.length) {
+          quiet = 0;
+          sweeping = broken.length;
+          render();
+          await Promise.all(broken.map(repairImage));
+          await sleep(2000);
+        } else {
+          sweeping = 0;
+          render();
+          if (++quiet >= SWEEP_QUIET) break;
+          await sleep(1000);
+        }
+      }
+      sweeping = 0;
+      return listBroken().length;
+    };
+    imagesPromise.catch(() => {});
 
-    // スコアの取得は終わったので、裏のスコアページは閉じる
-    // (このページもジャケットを読み込むため、残すとサーバーへの負荷が増える)
-    frame.remove();
+    let scores; // Map("曲ID-難易度番号" → スコア)
+    if (pageScores) {
+      scores = pageScores;
+      scoreMsg = '完了（ページ内のデータ）';
+      scoreFrac = 1;
+      render();
+    } else {
+      const rows = await getRows();
+
+      // --- スコアを Map 化: キー "曲ID-難易度番号" ---
+      scores = new Map();
+      rows.forEach((row) => {
+        const m = row.id.match(/^(.*)-d(\d+)$/);
+        if (!m) return;
+        const scoreEl = row.querySelector('.td-score .sp-score');
+        if (!scoreEl) return;
+        const n = Number(scoreEl.textContent.replace(/[^\d]/g, ''));
+        if (Number.isFinite(n) && n > 0) scores.set(m[1] + '-' + m[2], n);
+      });
+
+      // --- SP/DP の不一致チェック (スコア取得直後に行う) ---
+      const rowNums = new Set();
+      const jacketNums = new Set();
+      rows.forEach((r) => {
+        const x = r.id.match(/-d(\d+)$/);
+        if (x) rowNums.add(x[1]);
+      });
+      document.querySelectorAll('.div-jacket[id^="div-jacket-"]').forEach((j) => {
+        const x = j.id.match(/-(\d+)$/);
+        if (x) jacketNums.add(x[1]);
+      });
+
+      // 番号が全て5以上なら DP、全て4以下なら SP (推測。判定不能なら null)
+      const modeOf = (set) => {
+        const a = [...set].map(Number);
+        if (!a.length) return null;
+        if (a.every((v) => v >= 5)) return 'DP';
+        if (a.every((v) => v <= 4)) return 'SP';
+        return null;
+      };
+
+      const hasCommon = [...jacketNums].some((v) => rowNums.has(v));
+      if (jacketNums.size && !hasCommon) {
+        stopped = true;
+        const tableMode = modeOf(jacketNums);
+        const scoreMode = modeOf(rowNums);
+        show(
+          '表示モード（SP/DP）が一致していません。\n' +
+            (tableMode && scoreMode ? '難易度表: ' + tableMode + ' / スコアページ: ' + scoreMode + '\n' : '') +
+            'スコアページ（3icecream.com/ddr/home/' + level + '）を難易度表と同じモードに切り替えてから、もう一度実行してください。',
+          '#ff9800'
+        );
+        return;
+      }
+
+      // スコアの取得は終わったので、裏のスコアページは閉じる
+      // (このページもジャケットを読み込むため、残すとサーバーへの負荷が増える)
+      frame.remove();
+    }
 
     // ジャケットの枠の大きさは画像の読み込みに左右されないので、待たずに描画する
 
     // --- ジャケットごとにスコアとランクを描画 ---
     let count = 0;
     let scored = 0;
+    const charts = [];
+
+    // その譜面の難易度(15.55 など)。行の先頭セルから取れなければ空にする
+    const levelOf = (jacket) => {
+      const row = jacket.closest('tr');
+      const first = row && row.firstElementChild;
+      const text = first ? first.textContent.trim() : '';
+      return /^\d+(\.\d+)?$/.test(text) ? text : '';
+    };
 
     document.querySelectorAll('.div-jacket[id^="div-jacket-"]').forEach((jacket) => {
       const m = jacket.id.match(/^div-jacket-(.*)-(\d+)$/);
@@ -466,14 +739,17 @@ window.DDRScore = async () => {
       }
 
       count++;
-      if (n) scored++;
+      if (n) {
+        scored++;
+        charts.push({ n, title: img.getAttribute('title') || '', level: levelOf(jacket) });
+      }
     });
 
     // --- ランク表示のトグルボタン ---
     const toggle = el(
       'button',
       [
-        'position:fixed', 'bottom:16px', 'right:16px', 'z-index:2147483646',
+        'position:fixed', 'bottom:16px', 'right:16px', 'z-index:2147483646', 'zoom:' + uiScale,
         'padding:9px 16px', 'border:1px solid #4da3ff', 'border-radius:20px',
         'background:#1f2029', 'color:#fff', 'font:700 13px/1 sans-serif',
         'cursor:pointer', 'box-shadow:0 2px 10px rgba(0,0,0,.5)',
@@ -501,6 +777,39 @@ window.DDRScore = async () => {
     document.body.appendChild(toggle);
     applyRankVisibility();
 
+    // --- 統計パネルと、その表示トグル ---
+    if (enableStats && charts.length) {
+      const statsPanel = buildStatsPanel(charts, count);
+      const statsToggle = el(
+        'button',
+        [
+          'position:fixed', 'bottom:56px', 'right:16px', 'z-index:2147483646', 'zoom:' + uiScale,
+          'padding:9px 16px', 'border:1px solid #4da3ff', 'border-radius:20px',
+          'background:#1f2029', 'color:#fff', 'font:700 13px/1 sans-serif',
+          'cursor:pointer', 'box-shadow:0 2px 10px rgba(0,0,0,.5)',
+        ].join(';')
+      );
+      statsToggle.id = STATS_TOGGLE_ID;
+
+      const applyStatsVisibility = () => {
+        statsPanel.style.display = showStats ? 'block' : 'none';
+        statsToggle.textContent = '統計: ' + (showStats ? 'ON' : 'OFF');
+      };
+      statsToggle.onclick = () => {
+        showStats = !showStats;
+        try {
+          localStorage.setItem(STATS_STORAGE_KEY, showStats ? '0' : '1');
+        } catch (e) {
+          /* 保存できなくても動作には影響しない */
+        }
+        applyStatsVisibility();
+      };
+
+      document.body.appendChild(statsPanel);
+      document.body.appendChild(statsToggle);
+      applyStatsVisibility();
+    }
+
     // --- 完了表示 ---
     if (scored === 0) {
       stopped = true;
@@ -513,13 +822,20 @@ window.DDRScore = async () => {
     render();
     await imagesPromise;
     if (stopped) return;
+    await sweepImages();
+    if (stopped) return;
+
+    // 実際の画面の状態で数える(読み込みが失敗した画像と、読み込みが終わっていない画像)
+    const notReady = [...document.querySelectorAll('.div-jacket img.img-jacket')].filter(
+      (i) => !i.complete || i.naturalWidth === 0
+    ).length;
 
     const summary =
       'スコア表示: ' + scored + '/' + count + '譜面\n未プレー: ' + (count - scored) + '譜面' +
       (fixed ? '\n画像修復: ' + fixed + '件' : '');
-    if (failed) {
+    if (notReady) {
       show(
-        '完了しました(ジャケット ' + failed + ' 枚が読み込めていません)\n' + summary +
+        '完了しました(ジャケット ' + notReady + ' 枚が表示できていません)\n' + summary +
           '\nページを再読み込みして、もう一度実行してください。',
         '#ff9800'
       );
