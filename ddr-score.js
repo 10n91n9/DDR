@@ -34,10 +34,6 @@ window.DDRScore = async (options = {}) => {
   // スマホでは、ジャケットがサイト側で拡大して表示される。バナーやパネルも同じ割合で拡大する(上限)
   const UI_SCALE_MAX = 2.2;
   const IMAGE_WAIT_MS = 120000; // 読み込み中のジャケットを待つ上限(ミリ秒)
-  const RETRY_CONCURRENCY = 3; // 読み込みに失敗した画像の再取得の同時数
-  const RETRY_WAITS = [1000, 3000, 8000]; // 再取得の間隔(最大3回やり直す)
-  const SWEEP_MS = 25000; // 描画後に、壊れた画像を見張って直す時間(ミリ秒)
-  const SWEEP_QUIET = 4; // 壊れた画像が連続でこの回数見つからなければ、見張りを終える
   const SCORE_TIMEOUT_MS = 30000; // スコア取得のタイムアウト
 
   // スコアの数字の色 (ランクとは別の4段階)
@@ -329,8 +325,6 @@ window.DDRScore = async (options = {}) => {
     let scoreMsg = '読み込み中…';
     let scoreFrac = 0;
     let imgDone = 0;
-    let fixed = 0;
-    let sweeping = 0; // 最終確認で修復中の枚数
 
     let drawn = null; // スコア描画後に入る要約文
 
@@ -340,7 +334,6 @@ window.DDRScore = async (options = {}) => {
       if (drawn) {
         show(
           drawn + '\n② ジャケット読み込み: ' + imgDone + '/' + images.length +
-            (sweeping ? '\n壊れているジャケットを修復中: ' + sweeping + '枚' : '') +
             '\n※「画像で保存」は読み込み完了後に押してください',
           '#4da3ff',
           imgFrac
@@ -427,10 +420,7 @@ window.DDRScore = async (options = {}) => {
       });
 
     // --- ジャケット画像 ---
-    // 読み込み中の画像は、そのまま待つ(再取得すると、遅いサーバーへの負荷が増えるため)。
-    // 読み込みに失敗した(error になった)画像だけ、間隔を空けて fetch し直す。
-    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
+    // ジャケットはサイト側が読み込む。こちらからは取得し直さず、読み込みが終わるのを待つだけ。
     const waitForImage = (img) =>
       new Promise((resolve) => {
         if (img.complete) {
@@ -448,134 +438,18 @@ window.DDRScore = async (options = {}) => {
         img.addEventListener('error', done);
       });
 
-    // 再取得の同時数を制限する
-    let activeRetries = 0;
-    const waiters = [];
-    const withRetrySlot = async (fn) => {
-      while (activeRetries >= RETRY_CONCURRENCY) {
-        await new Promise((resolve) => waiters.push(resolve));
-      }
-      activeRetries++;
-      try {
-        return await fn();
-      } finally {
-        activeRetries--;
-        const next = waiters.shift();
-        if (next) next();
-      }
-    };
-
-    // Blob URL だと「画像で保存」(html2canvas)が読めないため、data URL にする
-    const fetchAsDataUrl = async (url) => {
-      const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
-      if (!response.ok) throw Error('HTTP ' + response.status);
-      const blob = await response.blob();
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-      });
-    };
-
-    let failed = 0;
-
     const checkImage = async (img) => {
       try {
         if (stopped) return;
-
         await waitForImage(img);
-        if (stopped) return;
-
-        // 正常に読み込めていれば何もしない
-        if (img.complete && img.naturalWidth > 0) return;
-
-        // 待っても読み込み中のまま(時間切れ)
-        if (!img.complete) {
-          failed++;
-          console.warn('ジャケット読み込み時間切れ:', img.src);
-          return;
-        }
-
-        // 読み込みに失敗している: 間隔を空けて取得し直す
-        const original = img.dataset.ddrOriginalSrc || img.getAttribute('src');
-        if (!original) {
-          failed++;
-          return;
-        }
-        img.dataset.ddrOriginalSrc = original;
-        const url = new URL(original, location.href).href;
-
-        for (let attempt = 0; attempt <= RETRY_WAITS.length; attempt++) {
-          if (stopped) return;
-          try {
-            const dataUrl = await withRetrySlot(() => fetchAsDataUrl(url));
-            img.src = dataUrl;
-            await img.decode();
-            fixed++;
-            return;
-          } catch (e) {
-            if (attempt === RETRY_WAITS.length) {
-              failed++;
-              console.warn('ジャケット画像復旧失敗:', original, e);
-              return;
-            }
-            await sleep(RETRY_WAITS[attempt]);
-          }
-        }
       } finally {
         imgDone++;
         render();
       }
     };
 
-    // 画像の確認はスコア取得と並行して走らせる
+    // 画像の待機はスコア取得と並行して走らせる
     const imagesPromise = Promise.all(images.map(checkImage));
-
-    // --- 描画後の最終確認 ---
-    // 最初の確認のあとで、読み込み済みだった画像が「失敗」に変わることがある。
-    // しばらくの間、壊れている画像がないか見張り、見つけたら取得し直して data URL にする。
-    const listBroken = () =>
-      [...document.querySelectorAll('.div-jacket img.img-jacket')].filter(
-        (i) => i.complete && i.naturalWidth === 0
-      );
-
-    const repairImage = async (img) => {
-      const original = img.dataset.ddrOriginalSrc || img.getAttribute('src');
-      if (!original) return;
-      img.dataset.ddrOriginalSrc = original;
-      try {
-        const dataUrl = await withRetrySlot(() => fetchAsDataUrl(new URL(original, location.href).href));
-        img.src = dataUrl;
-        await img.decode();
-        fixed++;
-      } catch (e) {
-        console.warn('ジャケット修復失敗:', original, e);
-      }
-    };
-
-    // 戻り値: 見張りが終わった時点で、まだ壊れている枚数
-    const sweepImages = async () => {
-      const deadline = Date.now() + SWEEP_MS;
-      let quiet = 0;
-      while (Date.now() < deadline && !stopped) {
-        const broken = listBroken();
-        if (broken.length) {
-          quiet = 0;
-          sweeping = broken.length;
-          render();
-          await Promise.all(broken.map(repairImage));
-          await sleep(2000);
-        } else {
-          sweeping = 0;
-          render();
-          if (++quiet >= SWEEP_QUIET) break;
-          await sleep(1000);
-        }
-      }
-      sweeping = 0;
-      return listBroken().length;
-    };
     imagesPromise.catch(() => {});
 
     let scores; // Map("曲ID-難易度番号" → スコア)
@@ -822,17 +696,13 @@ window.DDRScore = async (options = {}) => {
     render();
     await imagesPromise;
     if (stopped) return;
-    await sweepImages();
-    if (stopped) return;
 
     // 実際の画面の状態で数える(読み込みが失敗した画像と、読み込みが終わっていない画像)
     const notReady = [...document.querySelectorAll('.div-jacket img.img-jacket')].filter(
       (i) => !i.complete || i.naturalWidth === 0
     ).length;
 
-    const summary =
-      'スコア表示: ' + scored + '/' + count + '譜面\n未プレー: ' + (count - scored) + '譜面' +
-      (fixed ? '\n画像修復: ' + fixed + '件' : '');
+    const summary = 'スコア表示: ' + scored + '/' + count + '譜面\n未プレー: ' + (count - scored) + '譜面';
     if (notReady) {
       show(
         '完了しました(ジャケット ' + notReady + ' 枚が表示できていません)\n' + summary +
