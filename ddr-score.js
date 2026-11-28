@@ -351,12 +351,41 @@ window.DDRScore = async () => {
     };
     render();
 
-    // --- スコアページを裏で開く ---
-    frame = document.createElement('iframe');
-    frame.style.cssText =
-      'position:fixed;left:-10000px;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
-    frame.src = '/ddr/home/' + level;
-    document.body.appendChild(frame);
+    // --- スコアの取得 ---
+    // 難易度表のページは、ログイン中の自分のスコアを indexedAllScores に持っている(SP/DP の全譜面)。
+    // これが使えれば、裏でスコアページを開く必要はない。
+    // 使えない場合(サイト側の変更など)だけ、従来のとおり、裏でスコアページを開いて読み取る。
+    // 戻り値: Map("曲ID-難易度番号" → スコア)。indexedAllScores が見つからなければ null。
+    const readPageScores = () => {
+      let index = null;
+      try {
+        index = typeof indexedAllScores !== 'undefined' ? indexedAllScores : window.indexedAllScores;
+      } catch (e) {
+        return null;
+      }
+      if (!index || typeof index !== 'object') return null;
+
+      const map = new Map();
+      Object.keys(index).forEach((key) => {
+        const e = index[key];
+        if (!e) return;
+        const n = Number(e.score);
+        if (!Number.isFinite(n) || n <= 0) return;
+        const id = e.song_id != null && e.difficulty != null ? e.song_id + '-' + e.difficulty : key.replace('/', '-');
+        map.set(id, n);
+      });
+      return map;
+    };
+    const pageScores = readPageScores();
+
+    // --- (予備) スコアページを裏で開く ---
+    if (!pageScores) {
+      frame = document.createElement('iframe');
+      frame.style.cssText =
+        'position:fixed;left:-10000px;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+      frame.src = '/ddr/home/' + level;
+      document.body.appendChild(frame);
+    }
 
     // スコア行(tr.tr-score)が出現するまで待つ
     const getRows = () =>
@@ -545,57 +574,65 @@ window.DDRScore = async () => {
     };
     imagesPromise.catch(() => {});
 
-    const rows = await getRows();
+    let scores; // Map("曲ID-難易度番号" → スコア)
+    if (pageScores) {
+      scores = pageScores;
+      scoreMsg = '完了（ページ内のデータ）';
+      scoreFrac = 1;
+      render();
+    } else {
+      const rows = await getRows();
 
-    // --- スコアを Map 化: キー "曲ID-難易度番号" ---
-    const scores = new Map();
-    rows.forEach((row) => {
-      const m = row.id.match(/^(.*)-d(\d+)$/);
-      if (!m) return;
-      const scoreEl = row.querySelector('.td-score .sp-score');
-      if (!scoreEl) return;
-      const n = Number(scoreEl.textContent.replace(/[^\d]/g, ''));
-      if (Number.isFinite(n) && n > 0) scores.set(m[1] + '-' + m[2], n);
-    });
+      // --- スコアを Map 化: キー "曲ID-難易度番号" ---
+      scores = new Map();
+      rows.forEach((row) => {
+        const m = row.id.match(/^(.*)-d(\d+)$/);
+        if (!m) return;
+        const scoreEl = row.querySelector('.td-score .sp-score');
+        if (!scoreEl) return;
+        const n = Number(scoreEl.textContent.replace(/[^\d]/g, ''));
+        if (Number.isFinite(n) && n > 0) scores.set(m[1] + '-' + m[2], n);
+      });
 
-    // --- SP/DP の不一致チェック (スコア取得直後に行う) ---
-    const rowNums = new Set();
-    const jacketNums = new Set();
-    rows.forEach((r) => {
-      const x = r.id.match(/-d(\d+)$/);
-      if (x) rowNums.add(x[1]);
-    });
-    document.querySelectorAll('.div-jacket[id^="div-jacket-"]').forEach((j) => {
-      const x = j.id.match(/-(\d+)$/);
-      if (x) jacketNums.add(x[1]);
-    });
+      // --- SP/DP の不一致チェック (スコア取得直後に行う) ---
+      const rowNums = new Set();
+      const jacketNums = new Set();
+      rows.forEach((r) => {
+        const x = r.id.match(/-d(\d+)$/);
+        if (x) rowNums.add(x[1]);
+      });
+      document.querySelectorAll('.div-jacket[id^="div-jacket-"]').forEach((j) => {
+        const x = j.id.match(/-(\d+)$/);
+        if (x) jacketNums.add(x[1]);
+      });
 
-    // 番号が全て5以上なら DP、全て4以下なら SP (推測。判定不能なら null)
-    const modeOf = (set) => {
-      const a = [...set].map(Number);
-      if (!a.length) return null;
-      if (a.every((v) => v >= 5)) return 'DP';
-      if (a.every((v) => v <= 4)) return 'SP';
-      return null;
-    };
+      // 番号が全て5以上なら DP、全て4以下なら SP (推測。判定不能なら null)
+      const modeOf = (set) => {
+        const a = [...set].map(Number);
+        if (!a.length) return null;
+        if (a.every((v) => v >= 5)) return 'DP';
+        if (a.every((v) => v <= 4)) return 'SP';
+        return null;
+      };
 
-    const hasCommon = [...jacketNums].some((v) => rowNums.has(v));
-    if (jacketNums.size && !hasCommon) {
-      stopped = true;
-      const tableMode = modeOf(jacketNums);
-      const scoreMode = modeOf(rowNums);
-      show(
-        '表示モード（SP/DP）が一致していません。\n' +
-          (tableMode && scoreMode ? '難易度表: ' + tableMode + ' / スコアページ: ' + scoreMode + '\n' : '') +
-          'スコアページ（3icecream.com/ddr/home/' + level + '）を難易度表と同じモードに切り替えてから、もう一度実行してください。',
-        '#ff9800'
-      );
-      return;
+      const hasCommon = [...jacketNums].some((v) => rowNums.has(v));
+      if (jacketNums.size && !hasCommon) {
+        stopped = true;
+        const tableMode = modeOf(jacketNums);
+        const scoreMode = modeOf(rowNums);
+        show(
+          '表示モード（SP/DP）が一致していません。\n' +
+            (tableMode && scoreMode ? '難易度表: ' + tableMode + ' / スコアページ: ' + scoreMode + '\n' : '') +
+            'スコアページ（3icecream.com/ddr/home/' + level + '）を難易度表と同じモードに切り替えてから、もう一度実行してください。',
+          '#ff9800'
+        );
+        return;
+      }
+
+      // スコアの取得は終わったので、裏のスコアページは閉じる
+      // (このページもジャケットを読み込むため、残すとサーバーへの負荷が増える)
+      frame.remove();
     }
-
-    // スコアの取得は終わったので、裏のスコアページは閉じる
-    // (このページもジャケットを読み込むため、残すとサーバーへの負荷が増える)
-    frame.remove();
 
     // ジャケットの枠の大きさは画像の読み込みに左右されないので、待たずに描画する
 
