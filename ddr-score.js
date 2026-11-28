@@ -4,7 +4,7 @@
  * 使い方: 難易度表ページ (https://3icecream.com/difficulty_list/18 など) で
  *        ブックマークレットから window.DDRScore() を呼び出す。
  */
-window.DDRScore = async () => {
+window.DDRScore = async (options = {}) => {
   // ------------------------------------------------------------
   // 設定
   // ------------------------------------------------------------
@@ -23,6 +23,10 @@ window.DDRScore = async () => {
   const RANK_FONT_SIZE = 21; // ランク文字サイズ
 
   // 統計パネル
+  // 公開前の機能なので、既定では出さない。試すときだけ window.DDRScore({ stats: true }) で呼ぶ。
+  // 公開するときは、この値を true にする。
+  const STATS_DEFAULT = false;
+  const enableStats = options.stats !== undefined ? Boolean(options.stats) : STATS_DEFAULT;
   const TARGET_SCORE = 990000; // 「あと少し」の目標スコア (AAA)
   const TARGET_LABEL = 'AAA';
   const NEAR_COUNT = 5; // 「あと少し」の譜面を何件出すか
@@ -774,7 +778,7 @@ window.DDRScore = async () => {
     applyRankVisibility();
 
     // --- 統計パネルと、その表示トグル ---
-    if (charts.length) {
+    if (enableStats && charts.length) {
       const statsPanel = buildStatsPanel(charts, count);
       const statsToggle = el(
         'button',
