@@ -803,9 +803,24 @@ window.DDRScore = async (options = {}) => {
       );
       statsToggle.id = STATS_TOGGLE_ID;
 
+      // 右下のボタンと重なる(スマホなど)ときは、パネルをボタンの上にずらす
+      const placeStatsPanel = () => {
+        if (!showStats) return;
+        statsPanel.style.bottom = '12px';
+        statsPanel.style.maxHeight = uiMaxHeight + 'px';
+        const p = statsPanel.getBoundingClientRect();
+        const t = statsToggle.getBoundingClientRect();
+        if (!t.width || p.right <= t.left - 4) return; // 横に重ならない(PC など)
+        const needed = window.innerHeight - t.top + 8; // 画面の下端から、ボタンの上端+余白まで
+        statsPanel.style.bottom = Math.round(needed / uiScale) + 'px';
+        statsPanel.style.maxHeight =
+          Math.max(120, Math.min(uiMaxHeight, Math.floor((window.innerHeight - needed - 12) / uiScale))) + 'px';
+      };
+
       const applyStatsVisibility = () => {
         statsPanel.style.display = showStats ? 'block' : 'none';
         statsToggle.textContent = '統計: ' + (showStats ? 'ON' : 'OFF');
+        placeStatsPanel();
       };
       statsToggle.onclick = () => {
         showStats = !showStats;
@@ -820,6 +835,7 @@ window.DDRScore = async (options = {}) => {
       document.body.appendChild(statsPanel);
       document.body.appendChild(statsToggle);
       applyStatsVisibility();
+      window.addEventListener('resize', placeStatsPanel);
     }
 
     // --- 完了表示 ---
