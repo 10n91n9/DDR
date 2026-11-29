@@ -32,6 +32,9 @@ window.DDRScore = async (options = {}) => {
   const TARGET_STORAGE_KEY = 'ddrStatsTarget';
   const UNCLEARED_LABEL = '未クリア'; // ランプが 0 (FAILED) の譜面
   const UNPLAYED_LABEL = '未プレー'; // スコアがない譜面
+  // フレアランク: 0 = なし、1〜9 = I〜IX、10 = EX (サイトの CONST_FLARE_NAMES と同じ並び)
+  const FLARE_NAMES = ['-', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'EX'];
+  const FLARE_TARGETS = [['フレアEX', 10], ['フレアIX', 9]]; // [表示名, 必要なフレアランクの値]
   const NEAR_COUNT = 5; // 「あと少し」の譜面を何件出すか
 
   // スマホでは、ジャケットがサイト側で拡大して表示される。バナーやパネルも同じ割合で拡大する(上限)
@@ -180,7 +183,7 @@ window.DDRScore = async (options = {}) => {
   };
   const fmt = (n) => Math.round(n).toLocaleString('en-US');
 
-  // charts: [{ n: スコア, title: 曲名, level: 難易度(取得できなければ空), lamp: ランプ(取得できなければ null) }]
+  // charts: [{ n: スコア, title: 曲名, level: 難易度(取得できなければ空), lamp: ランプ(取得できなければ null), flare: フレアランク(0〜10、取得できなければ null) }]
   // unplayed: [{ title: 曲名, level: 難易度 }]  (スコアがない譜面)
   // total: 難易度表の全譜面数
   const buildStatsPanel = (charts, total, unplayed) => {
@@ -259,8 +262,46 @@ window.DDRScore = async (options = {}) => {
     });
     panel.appendChild(legend);
 
-    // 目標の選択肢: スコアの目標 + 未クリア(ランプが取れたときだけ) + 未プレー
+    // フレアランク分布 (データが取れたときだけ)
+    const hasFlare = charts.some((c) => c.flare !== null && c.flare !== undefined);
+    if (hasFlare) {
+      const flareDist = new Array(FLARE_NAMES.length).fill(0);
+      charts.forEach((c) => {
+        flareDist[c.flare === null || c.flare === undefined ? 0 : Math.min(c.flare, FLARE_NAMES.length - 1)]++;
+      });
+      const flareColor = (i) =>
+        i === 0 ? '#4a4d5c' : i === FLARE_NAMES.length - 1 ? RANK_COLOR.AAA : 'hsl(205,75%,' + (28 + i * 4.5) + '%)';
+      panel.appendChild(el('div', 'font-size:12px;color:#9a9aa8;margin-bottom:4px', 'フレアランク分布'));
+      const fbar = el('div', 'display:flex;height:22px;border-radius:4px;overflow:hidden;margin-bottom:6px');
+      const order = FLARE_NAMES.map((_, i) => i).reverse(); // EX → I → なし
+      order.forEach((i) => {
+        if (!flareDist[i]) return;
+        const pct = (flareDist[i] / played) * 100;
+        fbar.appendChild(
+          el(
+            'div',
+            'display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;' +
+              'color:' + (i >= 5 && i < FLARE_NAMES.length - 1 ? '#0b1a2a' : i === 0 ? '#e9e9ee' : '#1a1a1a') + ';' +
+              'min-width:2px;width:' + pct + '%;background:' + flareColor(i),
+            pct >= 9 ? (i === 0 ? 'なし' : FLARE_NAMES[i]) + ' ' + flareDist[i] : ''
+          )
+        );
+      });
+      panel.appendChild(fbar);
+      const flegend = el('div', 'display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12px;color:#c9c9d3;margin-bottom:12px');
+      order.forEach((i) => {
+        if (!flareDist[i]) return;
+        const item = el('span', '');
+        item.appendChild(el('span', 'display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;background:' + flareColor(i)));
+        item.appendChild(document.createTextNode((i === 0 ? 'なし' : FLARE_NAMES[i]) + ' ' + flareDist[i]));
+        flegend.appendChild(item);
+      });
+      panel.appendChild(flegend);
+    }
+
+    // 目標の選択肢: スコアの目標 + フレア(取れたときだけ) + 未クリア(ランプが取れたときだけ) + 未プレー
     const options = TARGET_OPTIONS.map((t) => ({ label: t[0], threshold: t[1] }));
+    if (hasFlare) FLARE_TARGETS.forEach((f) => options.push({ label: f[0], flare: f[1] }));
     if (charts.some((c) => c.lamp !== null && c.lamp !== undefined)) options.push({ label: UNCLEARED_LABEL });
     options.push({ label: UNPLAYED_LABEL });
 
@@ -396,6 +437,39 @@ window.DDRScore = async (options = {}) => {
         return;
       }
 
+      if (opt.flare !== undefined) {
+        // フレアの目標: そのランクに届いていない譜面を、スコアの高い順に
+        const need = opt.flare;
+        const flareOf = (c) => (c.flare === null || c.flare === undefined ? 0 : c.flare);
+        const reached = charts.filter((c) => flareOf(c) >= need).length;
+        const rest = charts.filter((c) => flareOf(c) < need).sort((a, b) => b.n - a.n);
+        const list = rest.slice(0, NEAR_COUNT);
+        achieveCard.label.textContent = label + ' 達成';
+        achieveCard.value.textContent = String(reached);
+        achieveCard.sub.textContent = 'プレー済みの ' + Math.round((reached / played) * 100) + '%';
+        nearTitle.textContent = label + ' まであと少し（スコアの高い順・上位' + NEAR_COUNT + '譜面）';
+        if (!list.length) {
+          nearBox.appendChild(el('div', 'color:#c9c9d3', 'プレー済みの譜面は全て ' + label + ' 以上です'));
+          return;
+        }
+        const hasLevel = list.some((c) => c.level);
+        const head = [{ text: '曲名' }];
+        if (hasLevel) head.push({ text: '難易度', right: true });
+        head.push({ text: 'スコア', right: true }, { text: 'フレア', right: true });
+        nearBox.appendChild(
+          buildTable(
+            head,
+            list.map((c) => {
+              const cells = [{ text: c.title || '(曲名不明)', title: true }];
+              if (hasLevel) cells.push({ text: c.level, right: true });
+              cells.push({ text: fmt(c.n), right: true }, { text: FLARE_NAMES[flareOf(c)], right: true });
+              return cells;
+            })
+          )
+        );
+        return;
+      }
+
       // スコアの目標: 達成数と、あと少しの譜面
       const threshold = opt.threshold;
       const achieved = scores.filter((n) => n >= threshold).length;
@@ -485,6 +559,7 @@ window.DDRScore = async (options = {}) => {
     // 使えない場合(サイト側の変更など)だけ、従来のとおり、裏でスコアページを開いて読み取る。
     // 戻り値: Map("曲ID-難易度番号" → スコア)。indexedAllScores が見つからなければ null。
     const pageLamps = new Map(); // "曲ID-難易度番号" → ランプ (0 = FAILED)
+    const pageFlares = new Map(); // "曲ID-難易度番号" → フレアランク (0〜10)
     const readPageScores = () => {
       let index = null;
       try {
@@ -503,6 +578,7 @@ window.DDRScore = async (options = {}) => {
         const id = e.song_id != null && e.difficulty != null ? e.song_id + '-' + e.difficulty : key.replace('/', '-');
         map.set(id, n);
         if (e.lamp != null && Number.isFinite(Number(e.lamp))) pageLamps.set(id, Number(e.lamp));
+        if (e.flare != null && Number.isFinite(Number(e.flare))) pageFlares.set(id, Math.max(0, Number(e.flare)));
       });
       return map;
     };
@@ -750,8 +826,10 @@ window.DDRScore = async (options = {}) => {
       const title = img.getAttribute('title') || '';
       if (n) {
         scored++;
-        const lamp = pageLamps.has(m[1] + '-' + m[2]) ? pageLamps.get(m[1] + '-' + m[2]) : null;
-        charts.push({ n, title, level: levelOf(jacket), lamp });
+        const chartId = m[1] + '-' + m[2];
+        const lamp = pageLamps.has(chartId) ? pageLamps.get(chartId) : null;
+        const flare = pageFlares.has(chartId) ? pageFlares.get(chartId) : null;
+        charts.push({ n, title, level: levelOf(jacket), lamp, flare });
       } else {
         unplayed.push({ title, level: levelOf(jacket) });
       }
