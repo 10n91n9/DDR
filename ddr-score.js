@@ -237,10 +237,7 @@ window.DDRScore = async (options = {}) => {
     card('平均スコア', fmt(mean), 'プレー済みのみ');
     card('中央値', fmt(median), '中央50%: ' + fmt(q1) + ' 〜 ' + fmt(q3));
     const achieveCard = card('', '', ' ');
-    if (hasFlare) {
-      const exCount = charts.filter((c) => flareOf(c) >= FLARE_EX).length;
-      card('フレアEX 達成', String(exCount), 'プレー済みの ' + Math.round((exCount / played) * 100) + '%');
-    }
+    const flareCard = hasFlare ? card('', '', ' ') : null;
     card('最高スコア', fmt(scores[played - 1]), '最低 ' + fmt(scores[0]));
     panel.appendChild(cards);
 
@@ -351,6 +348,21 @@ window.DDRScore = async (options = {}) => {
 
     const levelNum = (c) => (c.level ? parseFloat(c.level) : Infinity);
 
+    // 達成カード: スコアの目標を選んだときはスコアのカード、フレアの目標を選んだときはフレアのカードが変わる
+    const setScoreCard = (label, threshold) => {
+      const achieved = scores.filter((n) => n >= threshold).length;
+      achieveCard.label.textContent = label + ' 達成';
+      achieveCard.value.textContent = String(achieved);
+      achieveCard.sub.textContent = 'プレー済みの ' + Math.round((achieved / played) * 100) + '%';
+    };
+    const setFlareCard = (label, need) => {
+      if (!flareCard) return;
+      const reached = charts.filter((c) => flareOf(c) >= need).length;
+      flareCard.label.textContent = label + ' 達成';
+      flareCard.value.textContent = String(reached);
+      flareCard.sub.textContent = 'プレー済みの ' + Math.round((reached / played) * 100) + '%';
+    };
+
     const renderTarget = () => {
       const opt = options[targetIndex];
       const label = opt.label;
@@ -442,12 +454,9 @@ window.DDRScore = async (options = {}) => {
       if (opt.flare !== undefined) {
         // フレアの目標: そのランクに届いていない譜面を、スコアの高い順に
         const need = opt.flare;
-        const reached = charts.filter((c) => flareOf(c) >= need).length;
         const rest = charts.filter((c) => flareOf(c) < need).sort((a, b) => b.n - a.n);
         const list = rest.slice(0, NEAR_COUNT);
-        achieveCard.label.textContent = label + ' 達成';
-        achieveCard.value.textContent = String(reached);
-        achieveCard.sub.textContent = 'プレー済みの ' + Math.round((reached / played) * 100) + '%';
+        setFlareCard(label, need);
         nearTitle.textContent = label + ' まであと少し（スコアの高い順・上位' + NEAR_COUNT + '譜面）';
         if (!list.length) {
           nearBox.appendChild(el('div', 'color:#c9c9d3', 'プレー済みの譜面は全て ' + label + ' 以上です'));
@@ -473,10 +482,7 @@ window.DDRScore = async (options = {}) => {
 
       // スコアの目標: 達成数と、あと少しの譜面
       const threshold = opt.threshold;
-      const achieved = scores.filter((n) => n >= threshold).length;
-      achieveCard.label.textContent = label + ' 達成';
-      achieveCard.value.textContent = String(achieved);
-      achieveCard.sub.textContent = 'プレー済みの ' + Math.round((achieved / played) * 100) + '%';
+      setScoreCard(label, threshold);
 
       const near = charts
         .filter((c) => c.n < threshold)
@@ -506,6 +512,9 @@ window.DDRScore = async (options = {}) => {
         )
       );
     };
+    // 最初は、スコアのカードを AAA、フレアのカードをフレアEXにしておく(選んだ目標があれば、その分が上書きされる)
+    setScoreCard('AAA', TARGET_OPTIONS.find((t) => t[0] === 'AAA')[1]);
+    setFlareCard('フレアEX', FLARE_EX);
     renderTarget();
     return panel;
   };
