@@ -30,6 +30,8 @@ window.DDRScore = async (options = {}) => {
   // 「あと少し」の目標ランク候補 [表示名, 下限スコア]。選んだ目標はブラウザに保存する
   const TARGET_OPTIONS = [['995,000', 995000], ['AAA', 990000], ['AA+', 950000], ['AA', 900000], ['A+', 850000], ['A', 800000]];
   const TARGET_STORAGE_KEY = 'ddrStatsTarget';
+  const UNCLEARED_LABEL = '未クリア'; // ランプが 0 (FAILED) の譜面
+  const UNPLAYED_LABEL = '未プレー'; // スコアがない譜面
   const NEAR_COUNT = 5; // 「あと少し」の譜面を何件出すか
 
   // スマホでは、ジャケットがサイト側で拡大して表示される。バナーやパネルも同じ割合で拡大する(上限)
@@ -178,9 +180,10 @@ window.DDRScore = async (options = {}) => {
   };
   const fmt = (n) => Math.round(n).toLocaleString('en-US');
 
-  // charts: [{ n: スコア, title: 曲名, level: 難易度(取得できなければ空) }]
+  // charts: [{ n: スコア, title: 曲名, level: 難易度(取得できなければ空), lamp: ランプ(取得できなければ null) }]
+  // unplayed: [{ title: 曲名, level: 難易度 }]  (スコアがない譜面)
   // total: 難易度表の全譜面数
-  const buildStatsPanel = (charts, total) => {
+  const buildStatsPanel = (charts, total, unplayed) => {
     const scores = charts.map((c) => c.n).sort((a, b) => a - b);
     const played = scores.length;
     const mean = scores.reduce((a, b) => a + b, 0) / played;
@@ -256,16 +259,20 @@ window.DDRScore = async (options = {}) => {
     });
     panel.appendChild(legend);
 
-    // 目標ランクの選択と、達成数・あと少しの譜面
-    let targetIndex = TARGET_OPTIONS.findIndex((t) => t[0] === 'AAA'); // 既定は AAA
+    // 目標の選択肢: スコアの目標 + 未クリア(ランプが取れたときだけ) + 未プレー
+    const options = TARGET_OPTIONS.map((t) => ({ label: t[0], threshold: t[1] }));
+    if (charts.some((c) => c.lamp !== null && c.lamp !== undefined)) options.push({ label: UNCLEARED_LABEL });
+    options.push({ label: UNPLAYED_LABEL });
+
+    let targetIndex = options.findIndex((o) => o.label === 'AAA'); // 既定は AAA
     try {
-      const saved = TARGET_OPTIONS.findIndex((t) => t[0] === localStorage.getItem(TARGET_STORAGE_KEY));
+      const saved = options.findIndex((o) => o.label === localStorage.getItem(TARGET_STORAGE_KEY));
       if (saved >= 0) targetIndex = saved;
     } catch (e) {
       /* 読めなければ既定の AAA */
     }
 
-    panel.appendChild(el('div', 'font-size:12px;color:#9a9aa8;margin-bottom:6px', '目標ランク'));
+    panel.appendChild(el('div', 'font-size:12px;color:#9a9aa8;margin-bottom:6px', '目標'));
     const chips = el('div', 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px');
     panel.appendChild(chips);
     const nearTitle = el('div', 'font-size:12px;color:#9a9aa8;margin-bottom:4px', '');
@@ -273,52 +280,8 @@ window.DDRScore = async (options = {}) => {
     const nearBox = el('div', '');
     panel.appendChild(nearBox);
 
-    const renderTarget = () => {
-      const [label, threshold] = TARGET_OPTIONS[targetIndex];
-
-      // 達成カード
-      const achieved = scores.filter((n) => n >= threshold).length;
-      achieveCard.label.textContent = label + ' 達成';
-      achieveCard.value.textContent = String(achieved);
-      achieveCard.sub.textContent = 'プレー済みの ' + Math.round((achieved / played) * 100) + '%';
-
-      // 選択チップ
-      chips.textContent = '';
-      TARGET_OPTIONS.forEach((t, i) => {
-        const on = i === targetIndex;
-        const chip = el(
-          'button',
-          'padding:3px 12px;border-radius:999px;font-size:12px;line-height:1.5;cursor:pointer;font-family:inherit;' +
-            'border:1px solid ' + (on ? RANK_COLOR.AAA : '#3a3c4a') + ';' +
-            'background:' + (on ? RANK_COLOR.AAA : 'transparent') + ';' +
-            'color:' + (on ? '#1a1a1a' : '#e9e9ee') + ';font-weight:' + (on ? 700 : 400),
-          t[0]
-        );
-        chip.type = 'button';
-        chip.onclick = () => {
-          targetIndex = i;
-          try {
-            localStorage.setItem(TARGET_STORAGE_KEY, t[0]);
-          } catch (e) {
-            /* 保存できなくても動作には影響しない */
-          }
-          renderTarget();
-        };
-        chips.appendChild(chip);
-      });
-
-      // 目標まであと少しの譜面
-      const near = charts
-        .filter((c) => c.n < threshold)
-        .sort((a, b) => b.n - a.n)
-        .slice(0, NEAR_COUNT);
-      const hasLevel = near.some((c) => c.level);
-      nearTitle.textContent = label + ' まであと少し（上位' + NEAR_COUNT + '譜面）';
-      nearBox.textContent = '';
-      if (!near.length) {
-        nearBox.appendChild(el('div', 'color:#c9c9d3', '全てのプレー済み譜面が ' + label + ' 以上です'));
-        return;
-      }
+    // 表を作る。head: [{text, right}]、rows: [[{text, right, color, title}, ...], ...]
+    const buildTable = (head, rows) => {
       const table = el('table', 'width:100%;border-collapse:collapse;font-size:13px');
       const addRow = (cells, header) => {
         const tr = document.createElement('tr');
@@ -338,20 +301,135 @@ window.DDRScore = async (options = {}) => {
         });
         table.appendChild(tr);
       };
+      addRow(head, true);
+      rows.forEach((r) => addRow(r, false));
+      return table;
+    };
+
+    const levelNum = (c) => (c.level ? parseFloat(c.level) : Infinity);
+
+    const renderTarget = () => {
+      const opt = options[targetIndex];
+      const label = opt.label;
+      nearBox.textContent = '';
+
+      // 選択チップ
+      chips.textContent = '';
+      options.forEach((o, i) => {
+        const on = i === targetIndex;
+        const chip = el(
+          'button',
+          'padding:3px 12px;border-radius:999px;font-size:12px;line-height:1.5;cursor:pointer;font-family:inherit;' +
+            'border:1px solid ' + (on ? RANK_COLOR.AAA : '#3a3c4a') + ';' +
+            'background:' + (on ? RANK_COLOR.AAA : 'transparent') + ';' +
+            'color:' + (on ? '#1a1a1a' : '#e9e9ee') + ';font-weight:' + (on ? 700 : 400),
+          o.label
+        );
+        chip.type = 'button';
+        chip.onclick = () => {
+          targetIndex = i;
+          try {
+            localStorage.setItem(TARGET_STORAGE_KEY, o.label);
+          } catch (e) {
+            /* 保存できなくても動作には影響しない */
+          }
+          renderTarget();
+        };
+        chips.appendChild(chip);
+      });
+
+      if (label === UNPLAYED_LABEL) {
+        // 未プレー: 難易度の低い順
+        const list = unplayed.slice().sort((a, b) => levelNum(a) - levelNum(b)).slice(0, NEAR_COUNT);
+        const all = total || played + unplayed.length;
+        achieveCard.label.textContent = label;
+        achieveCard.value.textContent = String(unplayed.length);
+        achieveCard.sub.textContent = '全譜面の ' + (all ? Math.round((unplayed.length / all) * 100) : 0) + '%';
+        nearTitle.textContent = label + 'の譜面（難易度の低い順・上位' + NEAR_COUNT + '譜面）';
+        if (!list.length) {
+          nearBox.appendChild(el('div', 'color:#c9c9d3', '未プレーの譜面はありません'));
+          return;
+        }
+        const hasLevel = list.some((c) => c.level);
+        const head = [{ text: '曲名' }];
+        if (hasLevel) head.push({ text: '難易度', right: true });
+        nearBox.appendChild(
+          buildTable(
+            head,
+            list.map((c) => {
+              const cells = [{ text: c.title || '(曲名不明)', title: true }];
+              if (hasLevel) cells.push({ text: c.level, right: true });
+              return cells;
+            })
+          )
+        );
+        return;
+      }
+
+      if (label === UNCLEARED_LABEL) {
+        // 未クリア: ランプが 0 (FAILED) の譜面。スコアの高い順
+        const failed = charts.filter((c) => c.lamp === 0).sort((a, b) => b.n - a.n);
+        const list = failed.slice(0, NEAR_COUNT);
+        achieveCard.label.textContent = label;
+        achieveCard.value.textContent = String(failed.length);
+        achieveCard.sub.textContent = 'プレー済みの ' + Math.round((failed.length / played) * 100) + '%';
+        nearTitle.textContent = label + 'の譜面（スコアの高い順・上位' + NEAR_COUNT + '譜面）';
+        if (!list.length) {
+          nearBox.appendChild(el('div', 'color:#c9c9d3', '未クリアの譜面はありません'));
+          return;
+        }
+        const hasLevel = list.some((c) => c.level);
+        const head = [{ text: '曲名' }];
+        if (hasLevel) head.push({ text: '難易度', right: true });
+        head.push({ text: 'スコア', right: true });
+        nearBox.appendChild(
+          buildTable(
+            head,
+            list.map((c) => {
+              const cells = [{ text: c.title || '(曲名不明)', title: true }];
+              if (hasLevel) cells.push({ text: c.level, right: true });
+              cells.push({ text: fmt(c.n), right: true });
+              return cells;
+            })
+          )
+        );
+        return;
+      }
+
+      // スコアの目標: 達成数と、あと少しの譜面
+      const threshold = opt.threshold;
+      const achieved = scores.filter((n) => n >= threshold).length;
+      achieveCard.label.textContent = label + ' 達成';
+      achieveCard.value.textContent = String(achieved);
+      achieveCard.sub.textContent = 'プレー済みの ' + Math.round((achieved / played) * 100) + '%';
+
+      const near = charts
+        .filter((c) => c.n < threshold)
+        .sort((a, b) => b.n - a.n)
+        .slice(0, NEAR_COUNT);
+      nearTitle.textContent = label + ' まであと少し（上位' + NEAR_COUNT + '譜面）';
+      if (!near.length) {
+        nearBox.appendChild(el('div', 'color:#c9c9d3', '全てのプレー済み譜面が ' + label + ' 以上です'));
+        return;
+      }
+      const hasLevel = near.some((c) => c.level);
       const head = [{ text: '曲名' }];
       if (hasLevel) head.push({ text: '難易度', right: true });
       head.push({ text: 'スコア', right: true }, { text: label + ' まで', right: true });
-      addRow(head, true);
-      near.forEach((c) => {
-        const cells = [{ text: c.title || '(曲名不明)', title: true }];
-        if (hasLevel) cells.push({ text: c.level, right: true });
-        cells.push(
-          { text: fmt(c.n), right: true },
-          { text: 'あと ' + fmt(threshold - c.n), right: true, color: '#FFA273' }
-        );
-        addRow(cells, false);
-      });
-      nearBox.appendChild(table);
+      nearBox.appendChild(
+        buildTable(
+          head,
+          near.map((c) => {
+            const cells = [{ text: c.title || '(曲名不明)', title: true }];
+            if (hasLevel) cells.push({ text: c.level, right: true });
+            cells.push(
+              { text: fmt(c.n), right: true },
+              { text: 'あと ' + fmt(threshold - c.n), right: true, color: '#FFA273' }
+            );
+            return cells;
+          })
+        )
+      );
     };
     renderTarget();
     return panel;
@@ -406,6 +484,7 @@ window.DDRScore = async (options = {}) => {
     // これが使えれば、裏でスコアページを開く必要はない。
     // 使えない場合(サイト側の変更など)だけ、従来のとおり、裏でスコアページを開いて読み取る。
     // 戻り値: Map("曲ID-難易度番号" → スコア)。indexedAllScores が見つからなければ null。
+    const pageLamps = new Map(); // "曲ID-難易度番号" → ランプ (0 = FAILED)
     const readPageScores = () => {
       let index = null;
       try {
@@ -423,6 +502,7 @@ window.DDRScore = async (options = {}) => {
         if (!Number.isFinite(n) || n <= 0) return;
         const id = e.song_id != null && e.difficulty != null ? e.song_id + '-' + e.difficulty : key.replace('/', '-');
         map.set(id, n);
+        if (e.lamp != null && Number.isFinite(Number(e.lamp))) pageLamps.set(id, Number(e.lamp));
       });
       return map;
     };
@@ -571,6 +651,7 @@ window.DDRScore = async (options = {}) => {
     let count = 0;
     let scored = 0;
     const charts = [];
+    const unplayed = [];
 
     // その譜面の難易度(15.55 など)。行の先頭セルから取れなければ空にする
     const levelOf = (jacket) => {
@@ -666,9 +747,13 @@ window.DDRScore = async (options = {}) => {
       }
 
       count++;
+      const title = img.getAttribute('title') || '';
       if (n) {
         scored++;
-        charts.push({ n, title: img.getAttribute('title') || '', level: levelOf(jacket) });
+        const lamp = pageLamps.has(m[1] + '-' + m[2]) ? pageLamps.get(m[1] + '-' + m[2]) : null;
+        charts.push({ n, title, level: levelOf(jacket), lamp });
+      } else {
+        unplayed.push({ title, level: levelOf(jacket) });
       }
     });
 
@@ -706,7 +791,7 @@ window.DDRScore = async (options = {}) => {
 
     // --- 統計パネルと、その表示トグル ---
     if (enableStats && charts.length) {
-      const statsPanel = buildStatsPanel(charts, count);
+      const statsPanel = buildStatsPanel(charts, count, unplayed);
       const statsToggle = el(
         'button',
         [
