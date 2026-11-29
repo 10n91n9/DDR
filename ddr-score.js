@@ -34,7 +34,8 @@ window.DDRScore = async (options = {}) => {
   const UNPLAYED_LABEL = '未プレー'; // スコアがない譜面
   // フレアランク: 0 = なし、1〜9 = I〜IX、10 = EX (サイトの CONST_FLARE_NAMES と同じ並び)
   const FLARE_NAMES = ['-', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'EX'];
-  const FLARE_TARGETS = [['フレアEX', 10], ['フレアIX', 9]]; // [表示名, 必要なフレアランクの値]
+  const FLARE_EX = 10;
+  const FLARE_TARGETS = [['フレアEX', FLARE_EX], ['フレアIX', 9]]; // [表示名, 必要なフレアランクの値]
   const NEAR_COUNT = 5; // 「あと少し」の譜面を何件出すか
 
   // スマホでは、ジャケットがサイト側で拡大して表示される。バナーやパネルも同じ割合で拡大する(上限)
@@ -189,6 +190,8 @@ window.DDRScore = async (options = {}) => {
   const buildStatsPanel = (charts, total, unplayed) => {
     const scores = charts.map((c) => c.n).sort((a, b) => a - b);
     const played = scores.length;
+    const flareOf = (c) => (c.flare === null || c.flare === undefined ? 0 : c.flare);
+    const hasFlare = charts.some((c) => c.flare !== null && c.flare !== undefined);
     const mean = scores.reduce((a, b) => a + b, 0) / played;
     const median = percentile(scores, 0.5);
     const q1 = percentile(scores, 0.25);
@@ -234,6 +237,10 @@ window.DDRScore = async (options = {}) => {
     card('平均スコア', fmt(mean), 'プレー済みのみ');
     card('中央値', fmt(median), '中央50%: ' + fmt(q1) + ' 〜 ' + fmt(q3));
     const achieveCard = card('', '', ' ');
+    if (hasFlare) {
+      const exCount = charts.filter((c) => flareOf(c) >= FLARE_EX).length;
+      card('フレアEX 達成', String(exCount), 'プレー済みの ' + Math.round((exCount / played) * 100) + '%');
+    }
     card('最高スコア', fmt(scores[played - 1]), '最低 ' + fmt(scores[0]));
     panel.appendChild(cards);
 
@@ -262,38 +269,33 @@ window.DDRScore = async (options = {}) => {
     });
     panel.appendChild(legend);
 
-    // フレアランク分布 (データが取れたときだけ)
-    const hasFlare = charts.some((c) => c.flare !== null && c.flare !== undefined);
+    // フレアランク分布 (データが取れたときだけ): EX / IX / VIII〜I / なし の4区分
     if (hasFlare) {
-      const flareDist = new Array(FLARE_NAMES.length).fill(0);
-      charts.forEach((c) => {
-        flareDist[c.flare === null || c.flare === undefined ? 0 : Math.min(c.flare, FLARE_NAMES.length - 1)]++;
-      });
-      const flareColor = (i) =>
-        i === 0 ? '#4a4d5c' : i === FLARE_NAMES.length - 1 ? RANK_COLOR.AAA : 'hsl(205,75%,' + (28 + i * 4.5) + '%)';
+      const groups = [
+        { name: 'EX', color: RANK_COLOR.AAA, text: '#1a1a1a', count: charts.filter((c) => flareOf(c) === 10).length },
+        { name: 'IX', color: RANK_COLOR.AA, text: '#1a1a1a', count: charts.filter((c) => flareOf(c) === 9).length },
+        { name: 'VIII〜I', color: RANK_COLOR.B, text: '#1a1a1a', count: charts.filter((c) => flareOf(c) >= 1 && flareOf(c) <= 8).length },
+        { name: 'なし', color: '#4a4d5c', text: '#e9e9ee', count: charts.filter((c) => flareOf(c) === 0).length },
+      ].filter((g) => g.count);
       panel.appendChild(el('div', 'font-size:12px;color:#9a9aa8;margin-bottom:4px', 'フレアランク分布'));
       const fbar = el('div', 'display:flex;height:22px;border-radius:4px;overflow:hidden;margin-bottom:6px');
-      const order = FLARE_NAMES.map((_, i) => i).reverse(); // EX → I → なし
-      order.forEach((i) => {
-        if (!flareDist[i]) return;
-        const pct = (flareDist[i] / played) * 100;
+      groups.forEach((g) => {
+        const pct = (g.count / played) * 100;
         fbar.appendChild(
           el(
             'div',
-            'display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;' +
-              'color:' + (i >= 5 && i < FLARE_NAMES.length - 1 ? '#0b1a2a' : i === 0 ? '#e9e9ee' : '#1a1a1a') + ';' +
-              'min-width:2px;width:' + pct + '%;background:' + flareColor(i),
-            pct >= 9 ? (i === 0 ? 'なし' : FLARE_NAMES[i]) + ' ' + flareDist[i] : ''
+            'display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;white-space:nowrap;' +
+              'color:' + g.text + ';min-width:2px;width:' + pct + '%;background:' + g.color,
+            pct >= 14 ? g.name + ' ' + g.count : ''
           )
         );
       });
       panel.appendChild(fbar);
       const flegend = el('div', 'display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12px;color:#c9c9d3;margin-bottom:12px');
-      order.forEach((i) => {
-        if (!flareDist[i]) return;
+      groups.forEach((g) => {
         const item = el('span', '');
-        item.appendChild(el('span', 'display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;background:' + flareColor(i)));
-        item.appendChild(document.createTextNode((i === 0 ? 'なし' : FLARE_NAMES[i]) + ' ' + flareDist[i]));
+        item.appendChild(el('span', 'display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;background:' + g.color));
+        item.appendChild(document.createTextNode(g.name + ' ' + g.count));
         flegend.appendChild(item);
       });
       panel.appendChild(flegend);
@@ -440,7 +442,6 @@ window.DDRScore = async (options = {}) => {
       if (opt.flare !== undefined) {
         // フレアの目標: そのランクに届いていない譜面を、スコアの高い順に
         const need = opt.flare;
-        const flareOf = (c) => (c.flare === null || c.flare === undefined ? 0 : c.flare);
         const reached = charts.filter((c) => flareOf(c) >= need).length;
         const rest = charts.filter((c) => flareOf(c) < need).sort((a, b) => b.n - a.n);
         const list = rest.slice(0, NEAR_COUNT);
