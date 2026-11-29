@@ -328,7 +328,9 @@ window.DDRScore = async (options = {}) => {
             'padding:4px 6px;border-bottom:1px solid #3a3c4a;font-weight:400' +
               ';color:' + (header ? '#9a9aa8' : c.color || '#e9e9ee') +
               ';text-align:' + (c.right ? 'right' : 'left') +
-              (c.title ? ';max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' : ''),
+              (c.title
+                ? ';width:100%;max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
+                : ';white-space:nowrap'),
             c.text
           );
           if (c.title) td.title = c.text;
