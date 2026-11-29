@@ -28,7 +28,7 @@ window.DDRScore = async (options = {}) => {
   const STATS_DEFAULT = false;
   const enableStats = options.stats !== undefined ? Boolean(options.stats) : STATS_DEFAULT;
   // 「あと少し」の目標ランク候補 [表示名, 下限スコア]。選んだ目標はブラウザに保存する
-  const TARGET_OPTIONS = [['AAA', 990000], ['AA+', 950000], ['AA', 900000], ['A+', 850000], ['A', 800000]];
+  const TARGET_OPTIONS = [['995,000', 995000], ['AAA', 990000], ['AA+', 950000], ['AA', 900000], ['A+', 850000], ['A', 800000]];
   const TARGET_STORAGE_KEY = 'ddrStatsTarget';
   const NEAR_COUNT = 5; // 「あと少し」の譜面を何件出すか
 
@@ -257,7 +257,7 @@ window.DDRScore = async (options = {}) => {
     panel.appendChild(legend);
 
     // 目標ランクの選択と、達成数・あと少しの譜面
-    let targetIndex = 0;
+    let targetIndex = TARGET_OPTIONS.findIndex((t) => t[0] === 'AAA'); // 既定は AAA
     try {
       const saved = TARGET_OPTIONS.findIndex((t) => t[0] === localStorage.getItem(TARGET_STORAGE_KEY));
       if (saved >= 0) targetIndex = saved;
